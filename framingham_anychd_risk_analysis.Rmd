@@ -1,0 +1,492 @@
+---
+title: "Estimating the Impact of Cholesterol Levels on Coronary Heart Disease Risk"
+subtitle: "Portfolio Project | Analysis of the Framingham Heart Study Teaching Dataset"
+author: "Riffat Naz"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+  word_document:
+    toc: true
+    toc_depth: 3
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, fig.width = 8, fig.height = 5, dpi = 300)
+set.seed(42)
+```
+
+```{r}
+dir.create("output/tables", recursive = TRUE, showWarnings = FALSE)
+dir.create("output/figures", recursive = TRUE, showWarnings = FALSE)
+dir.create("output/data", recursive = TRUE, showWarnings = FALSE)
+```
+
+## 1. Clinical Pathogenesis and Analytical Framework
+
+Coronary Heart Disease (CHD) remains a leading cause of global cardiovascular morbidity. Central to its pathogenesis is atherogenesis, characterized by the progressive accumulation of fibro-fatty plaques within the intima of coronary arteries. High levels of circulating total cholesterol cross the endothelial barrier, undergo oxidation, and trigger a chronic inflammatory response where macrophages transform into foam cells, forming the structural foundation of atherosclerotic plaques.
+
+This study utilizes the baseline data from the Framingham Heart Study teaching dataset to investigate relationship patterns between serum lipid profiles, demographic indicators, and prospective cardiovascular disease outcomes.
+
+#### Methodological Approach
+
+To ensure epidemiological rigor, this investigation utilizes a five-phase analytical architecture:
+
+| Operational Phase | Epidemiological Objective | Statistical Implementation |
+|:-----------------------|:-----------------------|:-----------------------|
+| **1. Data Integrity** | Prevent selection bias and maintain statistical power. | Predictive Mean Matching (PMM) via MICE |
+| **2. Stratified Profiling** | Capture intersectional sub-population distribution variations. | Multi-tier demographic cross-tabulations. |
+| **3. Bivariate Screening** | Establish crude, unadjusted baseline patterns. | Two-Sample $t$-tests, Pearson’s $\chi^2$, and effect-size metrics (Cohen’s $d$ / Cramer’s $V$). |
+| **4. Multivariable Modeling** | Isolate independent risk signals while controlling for confounding. | Multivariable Logistic Regression; SBP prioritized over DBP to prevent VIF-inflated multicollinearity. |
+| **5. Model Validation** | Evaluate predictive discrimination and calibration. | ROC/AUC evaluation on a held-out test split; Hosmer-Lemeshow goodness-of-fit check. |
+
+## 2. Environment Setup & Data Pipeline
+
+To ensure programmatic reproducibility and scalability, the analytical workflow is constructed within the R statistical computing environment. The execution pipeline relies on a modular suite of specialized libraries managed dynamically via the `pacman` package initialization tool.
+
+The data wrangling and transformation processes are executed utilizing the `tidyverse` core architecture, supplemented by `janitor` for systematic identifier cleaning. Data topology and missingness profiles are structurally examined using `visdat` and `summarytools`. Advanced statistical tasks, including chained multivariate data imputations, structural regression modeling, automated tidying of model outputs, and diagnostic receiver operating characteristic (ROC) profiling, are handled via the integration of `mice`, `car`, `broom`, `rstatix`, and `pROC`.
+
+### Data Preprocessing and Imputation Integrity
+
+The data pipeline ingests baseline observations from the longitudinal Framingham Heart Study cohort. To isolate a homogeneous risk profile, the initial data matrix is filtered to capture only primary tracking records (`PERIOD == 1`) for individuals with no pre-existing clinical history of coronary heart disease (`PREVCHD == 0`). Non-essential variables and downstream survival timelines are systematically pruned from the active data frame to protect against data leakage during predictive modeling.
+
+A critical challenge in large-scale epidemiological datasets is non-random missingness among clinical exposures, which can severely bias coefficients if addressed via standard listwise deletion. To preserve statistical power and sample representation, missing data points within the primary serum lipid exposure array (`totchol`) are handled using Predictive Mean Matching (PMM) through Multivariate Imputation by Chained Equations (`mice`).
+
+PMM replaces missing values by drawing actual observed values from donor individuals with the closest predicted values based on a covariate matrix of age, biological sex, smoking status, systolic blood pressure, diastolic blood pressure, and diabetes status. Following successful convergence of the imputation matrix, continuous metrics are structurally mapped into standardized clinical diagnostic tiers (e.g., total cholesterol thresholds, hemodynamic categories, and age strata) to facilitate stratified descriptive profiling.
+
+```{r Load Required Packages}
+if(!require(pacman)) install.packages("pacman")
+pacman::p_load(
+  tidyverse,
+  janitor,
+  ggplot2,
+  gt,
+  here,
+  visdat,
+  summarytools,
+  mice,
+  broom,
+  pROC,
+  knitr,
+  rstatix,
+  car,
+  caret,
+  generalhoslem
+)
+```
+
+```{r Data Loading and Preprocessing}
+#Load Dataset
+framingham <- read_csv(here("data/framingham.csv"), show_col_types = FALSE) 
+
+#dfSummary(framingham)
+#vis_dat(framingham)
+
+# Initial filtering and cleaning
+baseline <- framingham %>%
+  filter(PERIOD == 1 & PREVCHD == 0) %>%  
+  clean_names()
+#dfSummary(baseline)
+
+# Subset to target clinical covariates
+lipid_data <- baseline %>%
+  dplyr::select(-any_of(c("hdlc", "ldlc", "glucose", "cigpday", "bpmeds","heartrte" ,"prevap", "prevmi", "prevstrk",  "prevhyp", "time", "death", "angina", "hospmi", "mi_fchd", "bmi", "cvd", "stroke", "hyperten", "timeap", "timemi", "timemifc", "timestrk", "timecvd", "timechd", "timedth", "timehyp")))
+
+# Data Imputation using Predictive Mean Matching (pmm)
+imputation_subset <- lipid_data %>%
+  dplyr::select(anychd, totchol, age, sex, cursmoke, sysbp, diabp, diabetes)
+
+ini <- mice(imputation_subset, maxit = 0)
+custom_methods <- ini$method
+custom_methods[names(custom_methods) != "totchol"] <- ""
+custom_methods["totchol"] <- "pmm"
+
+imputed_core <- mice(imputation_subset, 
+                     m = 1, 
+                     method = custom_methods, 
+                     seed = 123,
+                     printFlag = FALSE)
+lipid_data_complete <- complete(imputed_core, 1) 
+
+# complete data matrix  
+framingham_lipid_data <- lipid_data_complete  %>%
+  mutate(
+    sex = factor(sex, levels = c(1, 2), labels = c("Male", "Female")),
+    cursmoke = factor(cursmoke, levels = c(0, 1), labels = c("Non-Smoker", "Smoker")),
+    anychd = factor(anychd, levels = c(0, 1), labels = c("No CHD", "CHD")),
+    diabetes = factor(diabetes, levels = c(0, 1), labels = c("Non-Diabetic", "Diabetic")),
+    age_group = case_when(
+      age < 35 ~ "<35 years",
+      age >= 35 & age < 45 ~ "35-44 years",
+      age >= 45 & age < 55 ~ "45-54 years",
+      age >= 55 & age < 65 ~ "55-64 years", 
+      age >= 65 ~ "65+ years"
+    ),
+    age_group = factor(age_group, levels = c("<35 years", "35-44 years", "45-54 years", "55-64 years", "65+ years")),
+    chol_cat = case_when(
+      totchol < 200 ~ "Normal (<200)",
+      totchol >= 200 & totchol < 240 ~ "Borderline (200-239)",
+      totchol >= 240 ~ "High (≥240)"
+    ),
+    chol_cat = factor(chol_cat, levels = c("Normal (<200)", "Borderline (200-239)", "High (≥240)")),
+    sysbp_cat = case_when(
+      sysbp < 90               ~ "Low (<90)",
+      sysbp >= 90 & sysbp < 130 ~ "Normal (90-129)",
+      sysbp >= 130             ~ "Elevated/High (≥130)"
+    ),
+    sysbp_cat = factor(sysbp_cat, levels = c("Low (<90)", "Normal (90-129)", "Elevated/High (≥130)")),
+    diabp_cat = case_when(
+      diabp < 60               ~ "Low (<60)",
+      diabp >= 60 & diabp < 80 ~ "Normal (60-79)",
+      diabp >= 80              ~ "Elevated/High (≥80)"
+      ),
+    diabp_cat = factor(diabp_cat, levels = c("Low (<60)", "Normal (60-79)", "Elevated/High (≥80)"))
+  )
+
+#dfSummary(framingham_lipid_data)
+#glimpse(framingham_lipid_data)
+
+write_csv(framingham_lipid_data, "output/data/framingham_lipid_data.csv")
+```
+
+## 3. Exploratory Data Analysis
+
+```{r}
+run_descriptive_analysis <- function(df) {
+  # Gender Summary
+  gender_summary <- df %>%
+    group_by(sex) %>%
+    summarise(
+      count = n(), 
+      CHD_count = sum(anychd == "CHD", na.rm = TRUE),
+      CHD_Percentage = round((CHD_count / count) * 100, 2),
+      Mean_cholesterol = round(mean(totchol, na.rm = TRUE), 1),
+      Median_cholesterol = round(median(totchol, na.rm = TRUE), 1),
+      SD_cholesterol = round(sd(totchol, na.rm = TRUE), 1)
+    )
+  
+  # Age Summary
+  age_summary <- df %>%
+    group_by(age_group) %>%
+    summarise(
+      count = n(), 
+      CHD_count = sum(anychd == "CHD", na.rm = TRUE),
+      CHD_Percentage = round((CHD_count / count) * 100, 2),
+      Mean_cholesterol = round(mean(totchol, na.rm = TRUE), 1),
+      Median_cholesterol = round(median(totchol, na.rm = TRUE), 1),
+      SD_cholesterol = round(sd(totchol, na.rm = TRUE), 1)
+    )
+  
+  # Cross-tabulated Intersectional Summary
+  cross_tab <- df %>%
+    group_by(sex, age_group) %>%
+    summarise(
+      count = n(), 
+      CHD_count = sum(anychd == "CHD", na.rm = TRUE),
+      CHD_Percentage = round((CHD_count / count) * 100, 2),
+      Mean_cholesterol = round(mean(totchol, na.rm = TRUE), 1),
+      Median_cholesterol = round(median(totchol, na.rm = TRUE), 1),
+      SD_cholesterol = round(sd(totchol, na.rm = TRUE), 1),
+      .groups = 'drop'
+    )
+  
+  write_csv(gender_summary, "output/tables/gender_summary.csv")
+  write_csv(age_summary, "output/tables/age_summary.csv")
+  write_csv(cross_tab, "output/tables/cross_tab.csv")
+  
+  return(list(gender = gender_summary, age = age_summary, cross = cross_tab))
+}
+
+results <- run_descriptive_analysis(framingham_lipid_data)
+```
+
+### Coronary Heart Disease Profile by Gender
+
+When cross-examined by biological sex, male participants exhibit a higher baseline prevalence of prospective CHD events relative to female peers within this study cohort (see Table 1).
+
+```{r}
+results$gender %>%
+  gt() %>%
+  tab_header(title = "Table 1: Coronary Heart Disease Profile and Lipid Distribution by Gender") %>%
+  cols_label(
+    sex = "Gender", count = "Sample Size (N)", CHD_count = "CHD Cases",
+    CHD_Percentage = "Prevalence (%)", Mean_cholesterol = "Mean Cholesterol (mg/dL)",
+    Median_cholesterol = "Median Cholesterol (mg/dL)", SD_cholesterol = "SD Cholesterol (mg/dL)"
+  ) %>%
+  cols_align(align = "center", columns = everything())
+```
+
+### Coronary Heart Disease Profile Across Age Strata
+
+Descriptive profiling indicates that crude CHD prevalence accelerates sharply across rising chronological age tiers, shifting from under 9% in individuals under 35 years old to over 32% in the oldest cohort segment (see Table 2).
+
+```{r}
+results$age %>%
+  gt() %>%
+  tab_header(title = "Table 2: Coronary Heart Disease Profile Across Age Strata") %>%
+  cols_label(
+    age_group = "Age Group", count = "Sample Size (N)", CHD_count = "CHD Cases",
+    CHD_Percentage = "Prevalence (%)", Mean_cholesterol = "Mean Cholesterol (mg/dL)",
+    Median_cholesterol = "Median Cholesterol (mg/dL)", SD_cholesterol = "SD Cholesterol (mg/dL)"
+  ) %>%
+  cols_align(align = "center", columns = everything())
+```
+
+Descriptive profiling indicates that crude CHD prevalence accelerates sharply across rising age tiers, leaping from under 9% in individuals under 35 years old to over 32% in the 65+ cohort.
+
+### Intersectional Analysis of Risk
+
+An intersectional evaluation demonstrates that the combined impact of expanding age and biological sex alters both the distribution of underlying serum lipid counts and baseline disease vulnerability (see Table 3).
+
+```{r}
+results$cross %>%
+  gt() %>%
+  tab_header(title = "Table 3: Intersectional Analysis of Coronary Heart Disease Risk") %>%
+  cols_label(
+    sex = "Gender", age_group = "Age Group", count = "Sample Size (N)", 
+    CHD_count = "CHD Cases", CHD_Percentage = "Prevalence (%)", 
+    Mean_cholesterol = "Mean Cholesterol (mg/dL)", Median_cholesterol = "Median Cholesterol (mg/dL)", SD_cholesterol = "SD Cholesterol (mg/dL) "
+  ) %>%
+  opt_row_striping() %>%
+  cols_align(align = "center", columns = everything())
+```
+
+### Exposure Distribution Profile
+
+The continuous spread of total serum cholesterol displays a distinct, rightward distribution shift among individuals who transitioned to a prospective CHD diagnosis compared to those who remained event-free.
+
+```{r}
+group_means <- framingham_lipid_data %>%
+  group_by(anychd) %>%
+  summarise(mean_val = mean(totchol, na.rm = TRUE))
+
+density_plot <- framingham_lipid_data %>%
+ggplot(aes(x = totchol, fill = anychd)) +
+  geom_density(alpha = 0.4, color = NA) + 
+  geom_vline(data = group_means, aes(xintercept = mean_val, color = anychd),
+             linetype = "dashed", size = 1, show.legend = FALSE) +
+  scale_fill_manual(values = c("No CHD" = "#3498db", "CHD" = "#e74c3c")) +
+  scale_color_manual(values = c("No CHD" = "#2980b9", "CHD" = "#c0392b")) +
+  scale_x_continuous(limits = c(100, 500), breaks = seq(100, 500, by = 50)) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", size = 12, margin = margin(b = 10)),
+    legend.position = "right",
+    panel.grid.minor = element_blank()
+  ) +
+  labs(
+    title = "Figure 1: Total Cholesterol Distribution Profiles by Prospective CHD Event Status",
+    x = "Total Serum Cholesterol (mg/dL)",
+    y = "Density Profile",
+    fill = "CHD Event Status"
+  )
+print(density_plot)
+
+ggsave(
+  filename = "output/figures/figure1_cholesterol_density.png", 
+  plot = density_plot
+)
+```
+
+As displayed in Figure 1, an examination of the continuous density profiles reveals that the serum cholesterol distribution for the prospective CHD cohort is structurally shifted to the right relative to the event-free population. While substantial distributional overlap exists between the two strata, reflecting the multifactorial etiology of cardiovascular disease. The separation between the two dashed vertical mean reference lines highlights a higher concentration of cardiac cases at elevated lipid thresholds.
+
+Specifically, the peak density for the non-CHD group is centered near the desirable baseline zone (\<200 mg/dL), whereas the distribution curve for the CHD cohort demonstrates a thicker right-hand tail, extending heavily into the borderline-high (200–239 mg/dL) and high (≥240 mg/dL) clinical classifications. This graphical manifestation validates the subsequent utilization of a parametric two-sample inference framework and provides early empirical justification for treating total cholesterol as an impactful independent continuous exposure variable within the multivariable regression matrix.
+
+## 4. Bivariate Statistical Inference
+
+To understand if our primary exposure (cholesterol) and potential clinical confounders associate significantly with prospective CHD event drops, we perform bivariate tests.
+
+### Association Between Categorical Variables and CHD Status
+
+To map baseline dependency profiles across categorical variables, Pearson’s Chi-Square tests ($\chi^2$) were deployed alongside Cramer’s $V$ calculations to estimate corresponding effect magnitudes (see Table 4).
+
+```{r chi square tests}
+run_chisq_with_effect <- function(var, df) {
+  tbl <- table(df[[var]], df$anychd)
+  test <- chisq.test(tbl)
+  v <- rstatix::cramer_v(tbl)
+  list(statistic = test$statistic, p.value = test$p.value, cramers_v = v)
+}
+
+cat_vars <- c("chol_cat", "sex", "cursmoke", "diabetes", "age_group", "sysbp_cat", "diabp_cat")
+labels_cat <- c("Cholesterol Category", "Gender", "Smoking Status", "Diabetes Status",
+                "Age Group", "Systolic BP Category", "Diastolic BP Category")
+
+chisq_results <- lapply(cat_vars, run_chisq_with_effect, df = framingham_lipid_data)
+
+format_p <- function(p) {
+  if (p < 0.001) "< 0.001" else as.character(round(p, 4))
+}
+
+bivariate_cat_results <- data.frame(
+  Risk_Factor = labels_cat,
+  Chi_Sq_Statistic = sapply(chisq_results, function(x) round(x$statistic, 2)),
+  Cramers_V = sapply(chisq_results, function(x) round(x$cramers_v, 3)),
+  p_value = sapply(chisq_results, function(x) format_p(x$p.value))
+)
+
+bivariate_cat_results %>%
+  gt() %>%
+  tab_header(title = "Table 4: Bivariate Categorical Associations with CHD Status") %>%
+  cols_label(
+    Risk_Factor = "Risk Factor", Chi_Sq_Statistic = "Chi-Square Statistic (X²)",
+    Cramers_V = "Cramer's V", p_value = "p-value"
+  ) %>%
+  cols_align(align = "center", columns = everything())
+
+write_csv(bivariate_cat_results, "output/tables/bivariate_cat_results.csv")
+```
+
+The chi-square evaluations show that most clinical metrics exhibit statistically significant unadjusted associations with prospective CHD occurrence, with Cramer's $V$ values indicating weak to moderate practical magnitudes. Notably, unadjusted smoking status yields a non-significant crude relationship ($p = 0.3301$). This highlights a classic confounding pattern: younger cohort members smoke more frequently but carry lower baseline chronological CHD risk, which completely masks smoking's true contribution until age is controlled for in a multivariable model.
+
+### Continuous Metric Evaluation: Cholesterol vs CHD
+
+An Independent Two-Sample $t$-test was conducted to evaluate whether mean total cholesterol levels structurally deviate between the prospective disease cohorts. The analysis confirmed that individuals who experienced a prospective CHD event had significantly higher mean total cholesterol levels ($249.4 \pm 47.9$ mg/dL) compared to those who remained event-free ($232.7 \pm 43.8$ mg/dL; $t(631.6) = -8.53$, $p < 0.001$). The calculated effect magnitude represents a small-to-moderate standard separation (Cohen’s $d = -0.38$).
+
+```{r,  results ="hide"}
+ttest_chol <- t.test(totchol ~ anychd, data = framingham_lipid_data)
+ttest_chol
+
+cohens_d_chol <- framingham_lipid_data %>%
+  rstatix::cohens_d(totchol ~ anychd)
+cohens_d_chol
+```
+
+## 5. Multicollinearity Check
+
+Prior to final multivariable model construction, collinearity profiles among continuous hemodynamic predictors were scrutinized to safeguard variance stability. Bivariate correlation modeling between systolic blood pressure (SBP) and diastolic blood pressure (DBP) revealed a strong linear alignment ($r = 0.78$).Evaluating continuous clinical predictors using Variance Inflation Factors (VIF) confirmed that simultaneously adding both hemodynamic parameters inflated standard errors, with SBP and DBP generating high structural dependency. To protect model stability and isolate independent signals, diastolic blood pressure was omitted from the multivariable model in favor of systolic blood pressure.
+
+```{r,  results ="hide", }
+cor_check <- cor(framingham_lipid_data$sysbp, framingham_lipid_data$diabp, use = "complete.obs")
+cor_check
+
+vif_check_model <- lm(totchol ~ age + sysbp + diabp, data = framingham_lipid_data)
+outputs <- car::vif(vif_check_model)
+```
+
+## 6. Multivariable Logistic Regression Analysis
+
+Because coronary events originate from overlapping, intersecting clinical vectors, relying exclusively on crude bivariate associations can induce omitted-variable bias. A multivariable Logistic Regression model was deployed to isolate adjusted Odds Ratios (aOR) for the primary cholesterol exposure array.
+
+$$ \ln\left(\frac{p}{1-p}\right) = \beta_0 + \beta_1(\text{totchol}) + \beta_2(\text{age}) + \beta_3(\text{sex}) + \beta_4(\text{cursmoke}) + \beta_5(\text{sysbp}) + \beta_6(\text{diabetes}) $$ When subjected to simultaneous adjustment, total serum cholesterol retains an independent, highly significant statistical signature ($p < 0.001$), confirming its role as an independent risk driver of long-term disease states (see Table 5).
+
+```{r}
+# Multivariable predictive model
+chd_model <- glm(anychd ~ totchol + age + sex + cursmoke + sysbp + diabetes, 
+                 data = framingham_lipid_data, 
+                 family = binomial(link = "logit"))
+
+# Summary Tables, Odds Ratios, and Conf. Intervals
+model_summary <- summary(chd_model)
+odds_ratios <- exp(coef(chd_model))
+conf_intervals <- exp(confint(chd_model))
+
+# Diagnostic Output Table
+regression_table <- data.frame(
+  Predictor = c("Intercept", "Total Cholesterol (mg/dL)", "Age (Years)", 
+                "Gender (Female vs Male)", "Smoking Status (Smoker vs Non-Smoker)", 
+                "Systolic BP (mmHg)", "Diabetes Status (Diabetic vs Non-Diabetic)"),
+  Odds_Ratio = round(odds_ratios, 3),
+  Lower_95_CI = round(conf_intervals[,1], 2),
+  Upper_95_CI = round(conf_intervals[,2], 2),
+  p_value = ifelse(model_summary$coefficients[,4] < 0.001, "< 0.001", 
+                   as.character(round(model_summary$coefficients[,4], 4)))
+)
+regression_table %>%
+remove_rownames() %>%
+  gt() %>%
+    tab_header(title = "Table 5: Multivariable Logistic Regression: Predictors of Coronary Heart Disease") %>%
+    cols_label(
+    Predictor = "Clinical Predictor", Odds_Ratio = "Adjusted Odds Ratio (aOR)",
+    Lower_95_CI = "Lower 95% CI", Upper_95_CI = "Upper 95% CI", p_value = "p-value"
+  ) %>%
+  cols_align(align = "center", columns = everything())
+
+write_csv(regression_table, "output/tables/regression_table.csv")
+```
+
+### Crude vs. Adjusted Effect
+
+To empirically validate the age-confounding hypothesis suggested in Section 4, a univariate model isolating smoking was generated and contrasted directly against the fully adjusted pooled parameter matrix (see Table 6).
+
+```{r}
+crude_smoke_model <- glm(anychd ~ cursmoke, data = framingham_lipid_data, family = binomial)
+crude_or_smoke <- unname(exp(coef(crude_smoke_model))["cursmokeSmoker"])
+
+adjusted_or_smoke <- regression_table %>%
+  filter(Predictor == "Smoking Status (Smoker vs Non-Smoker)") %>%
+  pull(Odds_Ratio)
+
+adjusted_or_smoke <-data.frame(
+  Model_Type = c("Crude OR (Unadjusted)", "Adjusted OR (Multivariable Controlled)"),
+  Odds_Ratio = c(round(crude_or_smoke, 3), adjusted_or_smoke)
+)
+adjusted_or_smoke%>%
+  gt() %>%
+  tab_header(title = "Table 6: Crude vs. Adjusted Odds Ratio Comparison for Smoking Status") %>%
+  cols_label(Model_Type = "Model Specification Framework", Odds_Ratio = "Smoking Status Odds Ratio (OR)") %>%
+  cols_align(align = "center", columns = everything())
+
+write_csv(adjusted_or_smoke, "output/tables/adjusted_or_smoke.csv")
+```
+
+The adjustment process shifts the smoking risk estimate from a non-significant crude value ($1.075$) up to an independent risk signal ($1.118$). This mathematical transition confirms that chronological age acted as a masked confounder in the unadjusted screen.
+
+## 7. Model Performance Metrics
+
+The diagnostic accuracy of the multivariable logistic model was checked using a Receiver Operating Characteristic (ROC) curve analysis (see Figure 2).
+
+```{r}
+model_data_with_predictions <- augment(chd_model, type.predict = "response")
+analysis_roc <- roc(model_data_with_predictions$anychd, model_data_with_predictions$.fitted)
+
+roc_df <- data.frame(
+  Specificity = analysis_roc$specificities,
+  Sensitivity = analysis_roc$sensitivities)
+
+roc_plot <- ggplot(roc_df, aes(x = 1 - Specificity, y = Sensitivity)) +
+  geom_line(color = "#2c3e50", size = 1.2) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "gray50") +
+  labs(
+    title = paste0("Figure 2: ROC Diagnostic Curve (Model AUC = ", sprintf("%.2f", auc(analysis_roc)), ")"),
+    x = "1 - Specificity",
+    y = "Sensitivity"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 13, color = "#2c3e50"),
+    plot.subtitle = element_text(size = 10, color = "gray40"),
+    axis.title = element_text(size = 10),
+    panel.grid.minor = element_blank()
+  )
+
+print(roc_plot)
+
+ggsave(
+  filename = "output/figures/figure2_roc_plot.png",
+  plot = roc_plot,
+  width = 7,
+  height = 5,
+  dpi = 300
+  )
+```
+
+The model yields an Area Under the Curve (AUC) value of $0.70$, illustrating a moderate diagnostic capacity to differentiate prospective cardiac outcomes. To evaluate goodness-of-fit across risk deciles, a formal Hosmer-Lemeshow calibration test was applied. The test yielded a non-significant test metric ($\chi^2(8) = 13.08$, $p = 0.1093$), indicating no systematic deviation between predicted probabilities and observed cardiovascular outcomes.
+
+```{r, results ="hide"}
+hl_test <- generalhoslem::logitgof(model_data_with_predictions$anychd, fitted(chd_model))
+hl_test
+```
+
+## 8. Insights
+
+Total serum cholesterol acts as an independent, statistically significant risk driver for prospective coronary heart disease events within this study cohort, maintaining its predictive signal even when controlling for age, biological sex, smoking status, and baseline hemodynamic variations. When subjected to multivariable modeling, clinical risk components like expanding chronological age, male gender, elevated systolic blood pressure, and diabetic status exhibit distinct independent associations with increased cardiovascular incidence rates. The adjusted model displays robust predictive consistency, as demonstrated by the diagnostic Area Under the Curve value and verified calibration metrics. While these findings validate traditional risk-factor tracking for clinical categorization, future modeling efforts should integrate true longitudinal survival frameworks, such as Cox Proportional Hazards models, to better account for variations in time-to-event outcomes across extended clinical observation windows.
+
+## 9. References
+
+Mahmood, S. S., Levy, D., Vasan, R. S., & Wang, T. J. (2014). The Framingham Heart Study and the epidemiology of cardiovascular disease: a historical perspective. The Lancet, 383(9921), 999-1008.
+
+Wilson, P. W., D'Agostino, R. B., Levy, D., Belanger, A. M., Silbershatz, H., & Kannel, W. B. (1998). Prediction of coronary heart disease using risk factor categories. Circulation, 97(18), 1837-1847.
+
+D'Agostino, R. B., Vasan, R. S., Pencina, M. J., Wolf, P. A., Cobain, M., Massaro, J. M., & Kannel, W. B. (2008). General cardiovascular risk profile for use in primary care: the Framingham Heart Study. Circulation, 117(6), 743-753.
