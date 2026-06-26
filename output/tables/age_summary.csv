@@ -1,0 +1,6 @@
+age_group,count,CHD_count,CHD_Percentage,Mean_cholesterol,Median_cholesterol,SD_cholesterol
+<35 years,24,2,8.33,193.2,187,27.9
+35-44 years,1403,250,17.82,221.3,216,41.7
+45-54 years,1496,373,24.93,241.1,238,44
+55-64 years,1150,366,31.83,249.8,246,43.3
+65+ years,167,55,32.93,245.7,245,42.4

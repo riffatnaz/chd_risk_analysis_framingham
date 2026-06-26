@@ -1,0 +1,11 @@
+sex,age_group,count,CHD_count,CHD_Percentage,Mean_cholesterol,Median_cholesterol,SD_cholesterol
+Male,<35 years,7,2,28.57,193.9,185,36
+Male,35-44 years,637,158,24.8,229.7,225,43.4
+Male,45-54 years,638,226,35.42,236.5,233,43.6
+Male,55-64 years,471,178,37.79,234.9,235,38.6
+Male,65+ years,67,22,32.84,227.1,233,37
+Female,<35 years,17,0,0,192.9,189,25.1
+Female,35-44 years,766,92,12.01,214.4,209,38.9
+Female,45-54 years,858,147,17.13,244.6,240.5,44.1
+Female,55-64 years,679,188,27.69,260,258,43.3
+Female,65+ years,100,33,33,258.2,258,41.3

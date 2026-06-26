@@ -1,0 +1,8 @@
+Risk_Factor,Chi_Sq_Statistic,Cramers_V,p_value
+Cholesterol Category,87.51,0.144,< 0.001
+Gender,96.53,0.151,< 0.001
+Smoking Status,0.95,0.015,0.3301
+Diabetes Status,38.63,0.095,< 0.001
+Age Group,76.76,0.135,< 0.001
+Systolic BP Category,107.32,0.159,< 0.001
+Diastolic BP Category,63.21,0.122,< 0.001
